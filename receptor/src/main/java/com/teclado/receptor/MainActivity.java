@@ -34,7 +34,7 @@ public class MainActivity extends Activity {
         steps.setPadding(0, pad, 0, pad);
         steps.setText("1. Conecta esta tablet al punto de acceso WiFi del móvil.\n"
                 + "2. Pulsa el botón y activa «Teclado WiFi (receptor)» en Accesibilidad.\n"
-                + "3. En el móvil, escribe la IP de abajo y pulsa Conectar.");
+                + "3. En el móvil, pulsa Conectar (encuentra la tablet sola; si no, escribe la IP de abajo).");
         root.addView(steps);
 
         Button open = new Button(this);

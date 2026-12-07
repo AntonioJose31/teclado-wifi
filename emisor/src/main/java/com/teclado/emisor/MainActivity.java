@@ -21,6 +21,12 @@ import android.widget.TextView;
 import java.io.BufferedWriter;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.util.Collections;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -30,6 +36,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int PORT = 5000;
+    private static final int DISCOVERY_PORT = 5001;
     private static final float SENS = 2.0f;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -56,7 +63,7 @@ public class MainActivity extends Activity {
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
         ipField = new EditText(this);
-        ipField.setHint("IP de la tablet");
+        ipField.setHint("IP de la tablet (vacío = buscar sola)");
         ipField.setSingleLine(true);
         ipField.setInputType(InputType.TYPE_CLASS_PHONE);
         SharedPreferences sp = getSharedPreferences("p", Context.MODE_PRIVATE);
@@ -148,29 +155,69 @@ public class MainActivity extends Activity {
 
     private void connect() {
         final String ip = ipField.getText().toString().trim();
-        if (ip.isEmpty()) {
-            status.setText("Escribe la IP de la tablet");
-            return;
-        }
-        getSharedPreferences("p", Context.MODE_PRIVATE).edit().putString("ip", ip).apply();
         setStatus("Conectando...");
         io.execute(() -> {
             try {
                 if (socket != null) socket.close();
             } catch (Exception ignored) { }
             out = null;
-            try {
-                Socket s = new Socket();
-                s.connect(new InetSocketAddress(ip, PORT), 4000);
-                s.setTcpNoDelay(true);
-                socket = s;
-                out = new PrintWriter(new BufferedWriter(
-                        new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8)), false);
-                setStatus("Conectado a " + ip);
-            } catch (Exception e) {
-                setStatus("Error: " + e.getMessage());
+            if (!ip.isEmpty() && tryConnect(ip, 2000)) return;
+            setStatus("Buscando la tablet en la red...");
+            final String found = discover();
+            if (found == null) {
+                setStatus("No se encontró la tablet. Comprueba que está conectada al WiFi del móvil "
+                        + "y que «Teclado WiFi (receptor)» está activado en Accesibilidad.");
+                return;
             }
+            runOnUiThread(() -> ipField.setText(found));
+            tryConnect(found, 4000);
         });
+    }
+
+    private boolean tryConnect(String ip, int timeoutMs) {
+        try {
+            Socket s = new Socket();
+            s.connect(new InetSocketAddress(ip, PORT), timeoutMs);
+            s.setTcpNoDelay(true);
+            socket = s;
+            out = new PrintWriter(new BufferedWriter(
+                    new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8)), false);
+            getSharedPreferences("p", Context.MODE_PRIVATE).edit().putString("ip", ip).apply();
+            setStatus("Conectado a " + ip);
+            return true;
+        } catch (Exception e) {
+            setStatus("No se pudo conectar a " + ip + ". ¿Está activado el servicio en Accesibilidad de la tablet?");
+            return false;
+        }
+    }
+
+    /** Envía un aviso por difusión y devuelve la IP de la tablet que responda, o null. */
+    private String discover() {
+        try (DatagramSocket ds = new DatagramSocket()) {
+            ds.setBroadcast(true);
+            ds.setSoTimeout(700);
+            byte[] msg = "TECLADO?".getBytes(StandardCharsets.UTF_8);
+            byte[] buf = new byte[64];
+            for (int attempt = 0; attempt < 4; attempt++) {
+                for (NetworkInterface ni : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (!ni.isUp() || ni.isLoopback()) continue;
+                    for (InterfaceAddress ia : ni.getInterfaceAddresses()) {
+                        InetAddress b = ia.getBroadcast();
+                        if (b == null) continue;
+                        try {
+                            ds.send(new DatagramPacket(msg, msg.length, b, DISCOVERY_PORT));
+                        } catch (Exception ignored) { }
+                    }
+                }
+                try {
+                    DatagramPacket in = new DatagramPacket(buf, buf.length);
+                    ds.receive(in);
+                    String r = new String(in.getData(), 0, in.getLength(), StandardCharsets.UTF_8);
+                    if (r.startsWith("TECLADO!")) return in.getAddress().getHostAddress();
+                } catch (Exception ignored) { }
+            }
+        } catch (Exception ignored) { }
+        return null;
     }
 
     private void send(final String line) {

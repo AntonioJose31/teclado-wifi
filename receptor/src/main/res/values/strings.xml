@@ -1,1 +1,4 @@
-
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_desc">Permite que el móvil controle esta tablet como ratón y teclado por WiFi.</string>
+</resources>

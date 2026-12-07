@@ -9,6 +9,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -22,6 +23,8 @@ import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -29,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 
 public class ReceptorService extends AccessibilityService {
     static final int PORT = 5000;
+    static final int DISCOVERY_PORT = 5001;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private WindowManager wm;
@@ -38,6 +42,8 @@ public class ReceptorService extends AccessibilityService {
     private float cx, cy;
     private volatile boolean running;
     private ServerSocket server;
+    private DatagramSocket discovery;
+    private WifiManager.MulticastLock mlock;
 
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { }
     @Override public void onInterrupt() { }
@@ -66,7 +72,16 @@ public class ReceptorService extends AccessibilityService {
         wm.addView(cursor, lp);
 
         running = true;
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                mlock = wifi.createMulticastLock("teclado-wifi");
+                mlock.setReferenceCounted(false);
+                mlock.acquire();
+            }
+        } catch (Exception ignored) { }
         new Thread(this::serverLoop, "receptor-server").start();
+        new Thread(this::discoveryLoop, "receptor-discovery").start();
     }
 
     private void updateScreenSize() {
@@ -80,6 +95,26 @@ public class ReceptorService extends AccessibilityService {
             sw = dm.widthPixels;
             sh = dm.heightPixels;
         }
+    }
+
+    /** Responde a los avisos "TECLADO?" del móvil para que encuentre la IP solo. */
+    private void discoveryLoop() {
+        try {
+            discovery = new DatagramSocket(null);
+            discovery.setReuseAddress(true);
+            discovery.setBroadcast(true);
+            discovery.bind(new InetSocketAddress(DISCOVERY_PORT));
+            byte[] buf = new byte[64];
+            byte[] reply = "TECLADO!".getBytes(StandardCharsets.UTF_8);
+            while (running) {
+                DatagramPacket in = new DatagramPacket(buf, buf.length);
+                discovery.receive(in);
+                String msg = new String(in.getData(), 0, in.getLength(), StandardCharsets.UTF_8);
+                if (msg.startsWith("TECLADO?")) {
+                    discovery.send(new DatagramPacket(reply, reply.length, in.getAddress(), in.getPort()));
+                }
+            }
+        } catch (Exception ignored) { }
     }
 
     private void serverLoop() {
@@ -221,6 +256,12 @@ public class ReceptorService extends AccessibilityService {
         running = false;
         try {
             if (server != null) server.close();
+        } catch (Exception ignored) { }
+        try {
+            if (discovery != null) discovery.close();
+        } catch (Exception ignored) { }
+        try {
+            if (mlock != null && mlock.isHeld()) mlock.release();
         } catch (Exception ignored) { }
         if (cursor != null && wm != null) {
             try {
